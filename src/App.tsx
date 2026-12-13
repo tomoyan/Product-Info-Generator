@@ -5,7 +5,7 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { Search, Loader2, ExternalLink, Package, Tag, Ruler, Layers, DollarSign, Copy, Check, JapaneseYen, Palette, FileText, RefreshCw, Sun, Moon, Eye, EyeOff } from "lucide-react";
+import { Search, Loader2, ExternalLink, Package, Tag, Ruler, Layers, DollarSign, Copy, Check, JapaneseYen, Palette, FileText, RefreshCw, Sun, Moon, Eye, EyeOff, Store, ArrowUpRight, AlertCircle } from "lucide-react";
 
 const fetchMarketRate = async (
   setProgressMsg?: (msg: string) => void
@@ -39,6 +39,17 @@ interface ProductInfo {
     color?: string;
     description?: string;
   };
+}
+
+interface JapanStoreItem {
+  storeName: string;
+  url: string;
+  priceJpy?: string;
+}
+
+interface JapanSearchResult {
+  available: boolean;
+  stores: JapanStoreItem[];
 }
 
 const roundUpDimensions = (raw?: string): string => {
@@ -140,6 +151,11 @@ export default function App() {
   const [manualUsdPrice, setManualUsdPrice] = useState<number>(0);
   const [copiedStates, setCopiedStates] = useState<Record<string, boolean>>({});
   const [showReferenceNote, setShowReferenceNote] = useState<boolean>(false);
+  const [activeTab, setActiveTab] = useState<"result" | "japan">("result");
+  const [hasSearchedJapan, setHasSearchedJapan] = useState<boolean>(false);
+  const [findingJapan, setFindingJapan] = useState<boolean>(false);
+  const [japanResult, setJapanResult] = useState<JapanSearchResult | null>(null);
+  const [japanError, setJapanError] = useState<string | null>(null);
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     if (typeof window !== 'undefined') {
       return (localStorage.getItem('theme') as 'dark' | 'light') || 'light';
@@ -194,6 +210,10 @@ export default function App() {
     setProgress(0);
     setError(null);
     setProductInfo(null);
+    setActiveTab("result");
+    setHasSearchedJapan(false);
+    setJapanResult(null);
+    setJapanError(null);
 
     if (isPrice) {
       setProgressMessage("Fetching exchange rate...");
@@ -418,6 +438,42 @@ export default function App() {
     startAnalysis(inputValue);
   };
 
+  const findInJapan = useCallback(async () => {
+    if (!productInfo || findingJapan || productInfo.englishName === "Quick Price Check") return;
+
+    setHasSearchedJapan(true);
+    setActiveTab("japan");
+    setFindingJapan(true);
+    setJapanError(null);
+
+    try {
+      const res = await fetch("/api/find-japan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          englishName: productInfo.englishName,
+          japaneseName: productInfo.japaneseName,
+          color: productInfo.details.color || "",
+          productId: productInfo.details.id || "",
+          sourceUrl: inputValue.trim().startsWith("http") ? inputValue.trim() : "",
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error || `Server error: ${res.status}`);
+      }
+      setJapanResult({
+        available: Boolean(json.available) && Array.isArray(json.stores) && json.stores.length > 0,
+        stores: Array.isArray(json.stores) ? json.stores : [],
+      });
+    } catch (err: any) {
+      console.error("Japan retail search error:", err);
+      setJapanError(cleanErrorMessage(err.message || "Failed to search Japanese retail stores. Please try again."));
+    } finally {
+      setFindingJapan(false);
+    }
+  }, [productInfo, findingJapan, inputValue]);
+
   const retailPriceJpy = productInfo ? calculateRetailPrice(manualUsdPrice, productInfo.exchangeRate, discount) : 0;
   const convertedPriceJpy = productInfo ? Math.round(manualUsdPrice * productInfo.exchangeRate) : 0;
 
@@ -495,6 +551,27 @@ export default function App() {
                 "Analyze"
               )}
             </button>
+            {productInfo && !loading && productInfo.englishName !== "Quick Price Check" && (
+              <button
+                type="button"
+                onClick={findInJapan}
+                disabled={findingJapan}
+                title="Find this exact product in Japanese retail stores"
+                className="px-5 py-3 rounded-xl text-sm font-bold whitespace-nowrap shrink-0 disabled:opacity-60 disabled:cursor-not-allowed transition-all flex items-center gap-2 active:scale-95 border border-transparent cursor-pointer bg-blue-600 hover:bg-blue-700 text-white shadow-lg shadow-blue-600/20"
+              >
+                {findingJapan ? (
+                  <>
+                    <Loader2 className="animate-spin" size={15} />
+                    <span>Finding...</span>
+                  </>
+                ) : (
+                  <>
+                    <Store size={15} />
+                    <span>Find</span>
+                  </>
+                )}
+              </button>
+            )}
             {loading && (
               <button
                 type="button"
@@ -542,10 +619,72 @@ export default function App() {
           </AnimatePresence>
         </section>
 
+        {/* Tab Switcher (shown once Find has been used) */}
+        {productInfo && hasSearchedJapan && (
+          <div className="flex items-center justify-between gap-4 shrink-0 -mb-1">
+            <div
+              className={`inline-flex items-center gap-1 p-1 rounded-xl border ${
+                theme === 'dark'
+                  ? 'bg-white/[0.03] border-white/[0.08]'
+                  : 'bg-black/[0.03] border-black/[0.06]'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setActiveTab("result")}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer flex items-center gap-1.5 ${
+                  activeTab === "result"
+                    ? theme === 'dark'
+                      ? 'bg-white text-black shadow-sm'
+                      : 'bg-white text-slate-900 shadow-sm'
+                    : theme === 'dark'
+                      ? 'text-white/50 hover:text-white'
+                      : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                <Package size={13} />
+                <span>Product Result</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("japan")}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer flex items-center gap-1.5 ${
+                  activeTab === "japan"
+                    ? 'bg-blue-600 text-white shadow-sm'
+                    : theme === 'dark'
+                      ? 'text-white/50 hover:text-white'
+                      : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                {findingJapan ? <Loader2 size={13} className="animate-spin" /> : <Store size={13} />}
+                <span>
+                  Japan Stores
+                  {!findingJapan && japanResult && japanResult.available
+                    ? ` (${japanResult.stores.length})`
+                    : ""}
+                </span>
+              </button>
+            </div>
+            {activeTab === "japan" && !findingJapan && (
+              <button
+                type="button"
+                onClick={findInJapan}
+                className={`text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  theme === 'dark' ? 'text-white/40 hover:text-white' : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                <RefreshCw size={12} />
+                <span>Refresh Search</span>
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Results Section */}
         <AnimatePresence mode="wait">
           {error && (
             <motion.div
+              key="error-panel"
               initial={{ opacity: 0, scale: 0.98 }}
               animate={{ opacity: 1, scale: 1 }}
               className={`p-4 border rounded-xl text-xs font-medium flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 backdrop-blur-md shrink-0 ${
@@ -577,10 +716,13 @@ export default function App() {
             </motion.div>
           )}
 
-          {productInfo && (
+          {productInfo && activeTab === "result" && (
             <motion.div
+              key="result-tab"
               initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.16 }}
               className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch"
             >
               {/* Product Header & Details (Left) */}
@@ -928,6 +1070,178 @@ export default function App() {
                       <span className={`tabular-nums ${theme === 'dark' ? 'text-white/60' : 'text-neutral-700'}`}>¥{SHIPPING_COST.toLocaleString()}</span>
                     </div>
                   </div>
+                </div>
+              </div>
+            </motion.div>
+          )}
+
+          {productInfo && activeTab === "japan" && (
+            <motion.div
+              key="japan-tab"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="flex-1 min-h-0 flex flex-col"
+            >
+              <div className="compact-card p-5 lg:p-6 flex flex-col h-full min-h-0 relative overflow-hidden">
+                <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-blue-600 via-indigo-600 to-cyan-500" />
+
+                {/* Search Criteria Header */}
+                <div className={`pb-4 border-b shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                  theme === 'dark' ? 'border-white/[0.06]' : 'border-black/[0.06]'
+                }`}>
+                  <div className="min-w-0">
+                    <h3 className={`text-lg font-bold tracking-tight truncate ${theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>
+                      Japanese Retail Stores
+                    </h3>
+                    <div className={`mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs ${
+                      theme === 'dark' ? 'text-white/50' : 'text-slate-500'
+                    }`}>
+                      <span className="font-medium truncate max-w-md">{productInfo.englishName}</span>
+                      {productInfo.details.color && productInfo.details.color !== "N/A" && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>Color: {productInfo.details.color}</span>
+                        </>
+                      )}
+                      {productInfo.details.id && productInfo.details.id !== "N/A" && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="tabular-nums">ID: {productInfo.details.id}</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("result")}
+                    className={`px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-all border cursor-pointer ${
+                      theme === 'dark'
+                        ? 'bg-white/[0.04] border-white/[0.08] text-white/70 hover:text-white hover:bg-white/[0.08]'
+                        : 'bg-black/[0.03] border-black/[0.06] text-slate-600 hover:text-slate-900 hover:bg-black/[0.06]'
+                    }`}
+                  >
+                    Back to Result
+                  </button>
+                </div>
+
+                {/* Body Content */}
+                <div className="flex-1 min-h-0 flex flex-col pt-4 overflow-y-auto">
+                  {findingJapan && (
+                    <div className="flex-1 flex flex-col items-center justify-center py-10 text-center">
+                      <Loader2 className="animate-spin text-blue-500 mb-3" size={28} />
+                      <p className={`text-sm font-semibold ${theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>
+                        Searching Japanese retail stores...
+                      </p>
+                      <p className={`text-xs mt-1 ${theme === 'dark' ? 'text-white/40' : 'text-slate-500'}`}>
+                        Checking exact product, same color, and same product ID availability in Japan
+                      </p>
+                    </div>
+                  )}
+
+                  {!findingJapan && japanError && (
+                    <div className="flex-1 flex flex-col items-center justify-center py-10 text-center gap-3">
+                      <AlertCircle className="text-rose-500" size={28} />
+                      <p className={`text-sm font-semibold max-w-md ${theme === 'dark' ? 'text-rose-200' : 'text-rose-700'}`}>
+                        {japanError}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={findInJapan}
+                        className="px-4 py-2 rounded-lg text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white transition-all cursor-pointer"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
+
+                  {!findingJapan && !japanError && japanResult && !japanResult.available && (
+                    <div className="flex-1 flex flex-col items-center justify-center py-10 text-center">
+                      <div className={`w-12 h-12 rounded-xl border flex items-center justify-center mb-3 ${
+                        theme === 'dark' ? 'bg-white/[0.03] border-white/[0.08] text-white/40' : 'bg-black/[0.02] border-black/[0.06] text-slate-400'
+                      }`}>
+                        <Store size={22} />
+                      </div>
+                      <p className={`text-base font-bold ${theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>
+                        This product is not available in Japan.
+                      </p>
+                      <p className={`text-xs mt-1.5 max-w-md ${theme === 'dark' ? 'text-white/45' : 'text-slate-500'}`}>
+                        No Japanese retail stores were found carrying this exact product with the same color and product ID.
+                      </p>
+                    </div>
+                  )}
+
+                  {!findingJapan && !japanError && japanResult && japanResult.available && (
+                    <div className={`divide-y ${theme === 'dark' ? 'divide-white/[0.06]' : 'divide-black/[0.06]'}`}>
+                      {japanResult.stores.map((store, idx) => {
+                        const copyKey = `jp_store_${idx}`;
+                        return (
+                          <div
+                            key={`${store.url}-${idx}`}
+                            className={`py-3.5 first:pt-1 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors rounded-lg px-2 -mx-2 ${
+                              theme === 'dark' ? 'hover:bg-white/[0.02]' : 'hover:bg-black/[0.02]'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex items-center gap-2.5 flex-wrap">
+                                <span className={`text-sm font-bold ${theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>
+                                  {store.storeName}
+                                </span>
+                                {store.priceJpy && (
+                                  <>
+                                    <span aria-hidden="true" className={theme === 'dark' ? 'text-white/25' : 'text-slate-300'}>·</span>
+                                    <span className={`text-xs font-semibold tabular-nums ${theme === 'dark' ? 'text-blue-400' : 'text-blue-600'}`}>
+                                      {store.priceJpy}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                              <a
+                                href={store.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={store.url}
+                                className={`block text-xs truncate hover:underline ${
+                                  theme === 'dark' ? 'text-blue-400/90 hover:text-blue-300' : 'text-blue-600 hover:text-blue-700'
+                                }`}
+                              >
+                                {store.url}
+                              </a>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => copyToClipboard(copyKey, store.url)}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-all border cursor-pointer flex items-center gap-1.5 ${
+                                  copiedStates[copyKey]
+                                    ? 'bg-blue-600 border-blue-500 text-white'
+                                    : theme === 'dark'
+                                      ? 'bg-white/[0.04] border-white/[0.08] text-white/70 hover:text-white hover:bg-white/[0.08]'
+                                      : 'bg-black/[0.03] border-black/[0.06] text-slate-600 hover:text-slate-900 hover:bg-black/[0.06]'
+                                }`}
+                              >
+                                {copiedStates[copyKey] ? <Check size={12} /> : <Copy size={12} />}
+                                <span>{copiedStates[copyKey] ? "Copied" : "Copy URL"}</span>
+                              </button>
+                              <a
+                                href={store.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-all flex items-center gap-1 ${
+                                  theme === 'dark'
+                                    ? 'bg-white text-black hover:bg-white/90'
+                                    : 'bg-neutral-900 text-white hover:bg-neutral-800'
+                                }`}
+                              >
+                                <span>Open</span>
+                                <ArrowUpRight size={13} />
+                              </a>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
             </motion.div>

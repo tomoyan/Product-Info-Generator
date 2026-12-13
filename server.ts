@@ -54,15 +54,14 @@ const callGeminiWithFallback = async (params: {
   // When tools (urlContext / googleSearch) are requested, try at most 2 fast models with a 4s timeout so blocked URLs never stall
   const models: Array<{ name: string; thinkingLevel?: ThinkingLevel; timeoutMs: number }> = hasTools
     ? [
-        { name: "gemini-flash-lite-latest", thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 4000 },
-        { name: "gemini-3.6-flash", thinkingLevel: ThinkingLevel.LOW, timeoutMs: 4000 },
+        { name: "gemini-4-hydrogen", thinkingLevel: ThinkingLevel.LOW, timeoutMs: 4500 },
+        { name: "gemini-3.5-flash-lite", thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 4500 },
       ]
     : [
+        { name: "gemini-4-hydrogen", thinkingLevel: ThinkingLevel.LOW, timeoutMs: 8000 },
+        { name: "gemini-3.5-flash-lite", thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 7500 },
         { name: "gemini-3.6-flash", thinkingLevel: ThinkingLevel.LOW, timeoutMs: 7500 },
         { name: "gemini-3.5-flash", thinkingLevel: ThinkingLevel.LOW, timeoutMs: 7500 },
-        { name: "gemini-flash-lite-latest", thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 7000 },
-        { name: "gemini-3.1-flash-lite-preview", thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 7000 },
-        { name: "gemini-3.5-flash-lite", thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 7000 },
       ];
   let lastErr: any = null;
 
@@ -904,6 +903,288 @@ Return the result as a JSON object:
     } catch (err: any) {
       console.error("Translation API error:", err);
       return res.status(500).json({ error: `Translation failed: ${formatGeminiErrorMessage(err)}` });
+    }
+  });
+
+  // Helpers for live Japanese retail store search (avoids rate-limited googleSearch grounding tool)
+  const decodeHtmlEntities = (str: string): string =>
+    str
+      .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+      .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(parseInt(dec, 10)))
+      .replace(/&quot;/gi, '"')
+      .replace(/&apos;|&#39;/gi, "'")
+      .replace(/&amp;/gi, "&")
+      .replace(/&lt;/gi, "<")
+      .replace(/&gt;/gi, ">")
+      .replace(/&nbsp;/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  interface SearchCandidate {
+    title: string;
+    url: string;
+    snippet: string;
+    hostname: string;
+  }
+
+  const searchDuckDuckGoJapan = async (query: string): Promise<SearchCandidate[]> => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 6500);
+    try {
+      const res = await fetch(
+        `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}&kl=jp-jp`,
+        {
+          signal: controller.signal,
+          headers: {
+            "User-Agent":
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "ja-JP,ja;q=0.9,en;q=0.8",
+          },
+        }
+      );
+      if (!res.ok) return [];
+      const html = await res.text();
+      const blocks = html.split(/class="result\s+results_links/i).slice(1);
+      const items: SearchCandidate[] = [];
+
+      for (const block of blocks) {
+        const linkMatch =
+          block.match(/class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i) ||
+          block.match(/href="([^"]+)"[^>]*class="result__a"[^>]*>([\s\S]*?)<\/a>/i);
+        if (!linkMatch) continue;
+
+        let url = linkMatch[1].replace(/&amp;/g, "&");
+        // Skip DuckDuckGo / Bing ad redirects
+        if (url.includes("duckduckgo.com/y.js") || url.includes("bing.com/aclick") || url.includes("ad_domain=")) {
+          continue;
+        }
+        const uddg = url.match(/[?&]uddg=([^&]+)/);
+        if (uddg) {
+          try {
+            url = decodeURIComponent(uddg[1]);
+          } catch {
+            continue;
+          }
+        }
+        if (url.startsWith("//")) url = `https:${url}`;
+        if (!url.startsWith("http://") && !url.startsWith("https://")) continue;
+
+        let hostname = "";
+        try {
+          hostname = new URL(url).hostname.toLowerCase();
+        } catch {
+          continue;
+        }
+
+        const title = decodeHtmlEntities(linkMatch[2].replace(/<[^>]+>/g, " "));
+        const snippetMatch = block.match(/class="result__snippet"[^>]*>([\s\S]*?)<\/a>/i);
+        const snippet = snippetMatch ? decodeHtmlEntities(snippetMatch[1].replace(/<[^>]+>/g, " ")) : "";
+
+        if (title && url) {
+          items.push({ title, url, snippet, hostname });
+        }
+      }
+      return items;
+    } catch {
+      return [];
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
+
+  // API Route for Finding Exact Product in Japanese Retail Stores
+  app.post("/api/find-japan", async (req, res) => {
+    const { englishName, japaneseName, color, productId, sourceUrl } = req.body || {};
+
+    if (!englishName && !japaneseName) {
+      return res.status(400).json({ error: "Product name is required" });
+    }
+
+    const cleanField = (val?: string): string => {
+      if (!val || typeof val !== "string") return "";
+      const t = val.trim();
+      if (/^(?:n\/?a|none|null|undefined|-|不明|なし)$/i.test(t)) return "";
+      return t;
+    };
+
+    const cleanEnglish = cleanField(englishName);
+    const cleanJapanese = cleanField(japaneseName);
+    const cleanColor = cleanField(color);
+    const cleanProductId = cleanField(productId);
+    const cleanSourceUrl = typeof sourceUrl === "string" ? sourceUrl.trim() : "";
+
+    let sourceHostname = "";
+    try {
+      if (cleanSourceUrl.startsWith("http")) {
+        sourceHostname = new URL(cleanSourceUrl).hostname.toLowerCase();
+      }
+    } catch {
+      // ignore invalid source URL
+    }
+
+    // Build targeted Japanese retail store search queries
+    const queries: string[] = [];
+    if (cleanProductId) {
+      queries.push(`${cleanEnglish || cleanJapanese} ${cleanProductId} 通販`);
+      queries.push(`${cleanProductId} ${cleanColor} 楽天 OR Amazon OR Yahoo OR ZOZOTOWN OR 公式`.trim());
+    } else {
+      queries.push(`${cleanEnglish} ${cleanColor} 通販 日本`.trim());
+      if (cleanJapanese) {
+        queries.push(`${cleanJapanese} ${cleanColor} 楽天 OR Amazon OR ZOZOTOWN OR 公式`.trim());
+      }
+    }
+    if (cleanJapanese && cleanProductId) {
+      queries.push(`${cleanJapanese} ${cleanProductId} ${cleanColor}`.trim());
+    }
+
+    const excludedDomains = [
+      "youtube.com",
+      "youtu.be",
+      "pinterest.com",
+      "pinterest.jp",
+      "instagram.com",
+      "tiktok.com",
+      "facebook.com",
+      "twitter.com",
+      "x.com",
+      "wikipedia.org",
+      "reddit.com",
+      "ebay.com",
+      "poshmark.com",
+      "depop.com",
+      "grailed.com",
+      "walmart.com",
+      "target.com",
+      "nordstrom.com",
+      "macys.com",
+    ];
+
+    try {
+      const searchBatches = await Promise.all(queries.slice(0, 3).map((q) => searchDuckDuckGoJapan(q)));
+      const allCandidates: SearchCandidate[] = [];
+      const seenUrls = new Set<string>();
+
+      for (const batch of searchBatches) {
+        for (const item of batch) {
+          const normUrl = item.url.replace(/\/$/, "").toLowerCase();
+          if (seenUrls.has(normUrl)) continue;
+
+          // Exclude non-retail social/video/US marketplace domains
+          if (excludedDomains.some((d) => item.hostname === d || item.hostname.endsWith(`.${d}`))) {
+            continue;
+          }
+
+          // Exclude the original non-Japan US source URL / domain
+          if (
+            cleanSourceUrl &&
+            normUrl === cleanSourceUrl.replace(/\/$/, "").toLowerCase() &&
+            !item.hostname.endsWith(".jp")
+          ) {
+            continue;
+          }
+          if (
+            sourceHostname &&
+            !sourceHostname.endsWith(".jp") &&
+            item.hostname === sourceHostname &&
+            !/\/(?:jp|ja|ja-jp|ja_jp)(?:\/|$)/i.test(item.url)
+          ) {
+            continue;
+          }
+
+          seenUrls.add(normUrl);
+          allCandidates.push(item);
+          if (allCandidates.length >= 24) break;
+        }
+        if (allCandidates.length >= 24) break;
+      }
+
+      if (allCandidates.length === 0) {
+        return res.json({ available: false, stores: [] });
+      }
+
+      const candidateListText = allCandidates
+        .map(
+          (c, idx) =>
+            `[${idx}] Title: ${c.title}\n    URL: ${c.url}\n    Snippet: ${c.snippet || "(no snippet)"}`
+        )
+        .join("\n\n");
+
+      const verificationPrompt = `You are a strict Japanese retail product verification specialist.
+Review the LIVE search results below and identify ONLY the results that are Japanese retail store product pages selling the EXACT target product.
+
+TARGET PRODUCT:
+- Product Name (English): ${cleanEnglish || "N/A"}
+- Product Name (Japanese): ${cleanJapanese || "N/A"}
+- Color: ${cleanColor || "Not specified"}
+- Product ID / SKU / Style Code: ${cleanProductId || "Not specified"}
+
+LIVE SEARCH RESULTS:
+${candidateListText}
+
+STRICT VERIFICATION RULES:
+1. EXACT PRODUCT ONLY: Must be the exact same brand and product model — reject different models, accessories, or unrelated items.
+2. SAME COLOR: ${cleanColor ? `Must match the exact color "${cleanColor}" (English or Japanese equivalent). Reject listings that are clearly a different color.` : "Verify it matches the target product."}
+3. SAME PRODUCT ID: ${cleanProductId ? `Must match Product ID / SKU "${cleanProductId}" when a code/ID is present in the title, URL, or snippet (or clearly be the exact same product variant on an official JP store / ZOZOTOWN / Rakuten / Amazon JP / Yahoo Shopping). Reject listings with a clearly different SKU/ID.` : "Verify it is the exact product."}
+4. JAPANESE RETAIL STORES ONLY: Only select legitimate Japanese retail stores or Japan storefronts selling in Japan (e.g., Amazon.co.jp, 楽天市場 / item.rakuten.co.jp, Yahoo!ショッピング / store.shopping.yahoo.co.jp, ZOZOTOWN / zozo.jp, Yodobashi, Bic Camera, BEAMS, United Arrows, ABC-MART, atmos, Ships, official .jp or /jp/ brand stores, authorized Japanese online shops). Reject non-Japan US/UK/EU-only stores, review blogs, price-comparison-only aggregators if direct store listings exist, or news articles.
+5. MAXIMUM 10 BEST MATCHES: Deduplicate duplicate listings from the same shop if redundant, keeping the clearest direct product pages.
+6. STRICT NOT-AVAILABLE RULE: If NONE of the search results are Japanese retail stores carrying this exact product (same product, same color, same product ID), return "available": false and "matches": [].
+
+Return strictly valid JSON inside a \`\`\`json ... \`\`\` code block:
+{
+  "available": true,
+  "matches": [
+    {
+      "index": 0,
+      "storeName": "Clean Japanese or English store name (e.g., ZOZOTOWN, 楽天市場, Yahoo!ショッピング, Amazon.co.jp, Nike 公式オンラインストア)",
+      "priceJpy": "¥16,500 (optional, only if explicitly present in snippet/title, else empty string)"
+    }
+  ]
+}`;
+
+      const response = await callGeminiWithFallback({
+        contents: verificationPrompt,
+      });
+
+      const text = response?.text || response?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!text) {
+        return res.status(500).json({ error: "Empty verification response. Please try again." });
+      }
+
+      const parsed = extractJson(text);
+      const rawMatches: any[] = Array.isArray(parsed?.matches) ? parsed.matches : [];
+      const verifiedStores: Array<{ storeName: string; url: string; priceJpy?: string }> = [];
+      const seenIndices = new Set<number>();
+
+      for (const m of rawMatches) {
+        const idx = typeof m?.index === "number" ? m.index : parseInt(String(m?.index), 10);
+        if (isNaN(idx) || idx < 0 || idx >= allCandidates.length || seenIndices.has(idx)) continue;
+        seenIndices.add(idx);
+
+        const candidate = allCandidates[idx];
+        const storeName =
+          typeof m?.storeName === "string" && m.storeName.trim()
+            ? m.storeName.trim()
+            : candidate.hostname.replace(/^www\./, "");
+        const priceJpy = typeof m?.priceJpy === "string" ? m.priceJpy.trim() : "";
+
+        verifiedStores.push({
+          storeName,
+          url: candidate.url,
+          ...(priceJpy ? { priceJpy } : {}),
+        });
+      }
+
+      const available = Boolean(parsed?.available) && verifiedStores.length > 0;
+      return res.json({
+        available,
+        stores: available ? verifiedStores : [],
+      });
+    } catch (err: any) {
+      console.error("Japan retail search failed:", err);
+      return res.status(500).json({
+        error: formatGeminiErrorMessage(err),
+      });
     }
   });
 
