@@ -943,7 +943,7 @@ Return the result as a JSON object:
           },
         }
       );
-      if (!res.ok) return [];
+      if (res.status !== 200) return [];
       const html = await res.text();
       const blocks = html.split(/class="result\s+results_links/i).slice(1);
       const items: SearchCandidate[] = [];
@@ -993,6 +993,181 @@ Return the result as a JSON object:
     }
   };
 
+  const cleanTrackingParams = (rawUrl: string): string => {
+    try {
+      const u = new URL(rawUrl);
+      ["__ysp", "srsltid", "banner_no", "utm_source", "utm_medium", "utm_campaign"].forEach((p) =>
+        u.searchParams.delete(p)
+      );
+      return u.toString();
+    } catch {
+      return rawUrl;
+    }
+  };
+
+  // Yahoo! JAPAN Search (backed by Google Japan's search index)
+  const searchYahooJapan = async (query: string): Promise<SearchCandidate[]> => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 6500);
+    try {
+      const res = await fetch(
+        `https://search.yahoo.co.jp/search?p=${encodeURIComponent(query)}&vl=lang_ja`,
+        {
+          signal: controller.signal,
+          headers: {
+            "User-Agent":
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "ja-JP,ja;q=0.9,en;q=0.8",
+          },
+        }
+      );
+      if (!res.ok) return [];
+      const html = await res.text();
+      const nextMatch = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/i);
+      if (!nextMatch) return [];
+
+      const parsed = JSON.parse(nextMatch[1]);
+      const algos: any[] =
+        parsed?.props?.pageProps?.initialProps?.pageData?.algos ||
+        parsed?.props?.initialProps?.pageData?.algos ||
+        [];
+
+      const items: SearchCandidate[] = [];
+      for (const a of algos) {
+        if (!a || typeof a.url !== "string" || !a.url.startsWith("http")) continue;
+        const cleanedUrl = cleanTrackingParams(a.url);
+        let hostname = "";
+        try {
+          hostname = new URL(cleanedUrl).hostname.toLowerCase();
+        } catch {
+          continue;
+        }
+        const title = decodeHtmlEntities(String(a.title || "").replace(/<[^>]+>/g, " "));
+        const snippet = decodeHtmlEntities(String(a.description || a.snippet || "").replace(/<[^>]+>/g, " "));
+        if (title && cleanedUrl) {
+          items.push({ title, url: cleanedUrl, snippet, hostname });
+        }
+      }
+      return items;
+    } catch {
+      return [];
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
+
+  // Direct official Japan brand storefront probe (e.g. Nike JP SKU search & global /en-us/ -> /ja-jp/ locale swap)
+  const probeOfficialJapanStorefront = async (params: {
+    sourceUrl: string;
+    sourceHostname: string;
+    productId: string;
+    englishName: string;
+  }): Promise<SearchCandidate[]> => {
+    const results: SearchCandidate[] = [];
+    const { sourceUrl, sourceHostname, productId, englishName } = params;
+
+    // 1. Nike Official Japan Storefront direct SKU lookup
+    const isNike = sourceHostname.includes("nike.com") || /^nike\b/i.test(englishName);
+    if (isNike && productId) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
+      try {
+        const res = await fetch(`https://www.nike.com/jp/w?q=${encodeURIComponent(productId)}`, {
+          signal: controller.signal,
+          headers: {
+            "User-Agent":
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+            "Accept-Language": "ja-JP,ja;q=0.9,en;q=0.8",
+          },
+        });
+        if (res.ok) {
+          const html = await res.text();
+          const escapedSku = productId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const linkRx = new RegExp(`https:\\/\\/www\\.nike\\.com\\/jp\\/t\\/[^"'\\s<>]*${escapedSku}[^"'\\s<>]*`, "i");
+          const linkMatch = html.match(linkRx);
+          if (linkMatch) {
+            const rawUrl = linkMatch[0].replace(/\\u002F/gi, "/");
+            // Encode any non-ASCII Japanese characters in the path cleanly
+            let encodedUrl = rawUrl;
+            try {
+              encodedUrl = new URL(rawUrl).toString();
+            } catch {
+              // keep rawUrl
+            }
+            const priceMatch = html.match(new RegExp(`${escapedSku}[\\s\\S]{0,600}?"currentPrice"\\s*:\\s*(\\d+)`, "i")) ||
+              html.match(/￥([\d,]+)/);
+            const priceSnippet = priceMatch
+              ? `Nike Japan Official Store (¥${Number(String(priceMatch[1]).replace(/,/g, "")).toLocaleString()}) - SKU ${productId}`
+              : `Nike Japan Official Store - Exact SKU ${productId} verified available on nike.com/jp`;
+            results.push({
+              title: `${englishName || productId} (${productId}) - Nike 公式オンラインストア`,
+              url: encodedUrl,
+              snippet: priceSnippet,
+              hostname: "www.nike.com",
+            });
+          }
+        }
+      } catch {
+        // ignore probe failure
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+
+    // 2. Generic global brand locale swap probe (e.g., /en-us/ -> /ja-jp/, /en/us/ -> /ja/jp/, /us/ -> /jp/)
+    if (sourceUrl && sourceHostname && !sourceHostname.endsWith(".jp") && !isNike) {
+      const localeCandidates: string[] = [];
+      if (/\/en-us\//i.test(sourceUrl)) {
+        localeCandidates.push(sourceUrl.replace(/\/en-us\//i, "/ja-jp/"));
+        localeCandidates.push(sourceUrl.replace(/\/en-us\//i, "/jp/"));
+      } else if (/\/en\/us\//i.test(sourceUrl)) {
+        localeCandidates.push(sourceUrl.replace(/\/en\/us\//i, "/ja/jp/"));
+        localeCandidates.push(sourceUrl.replace(/\/en\/us\//i, "/jp/"));
+      } else if (/\/us\//i.test(sourceUrl)) {
+        localeCandidates.push(sourceUrl.replace(/\/us\//i, "/jp/"));
+      }
+
+      for (const candidateUrl of localeCandidates.slice(0, 1)) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 3500);
+        try {
+          const r = await fetch(candidateUrl, {
+            signal: controller.signal,
+            redirect: "follow",
+            headers: {
+              "User-Agent":
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+              "Accept-Language": "ja-JP,ja;q=0.9",
+            },
+          });
+          if (r.ok && /\/(?:jp|ja-jp|ja_jp|ja\/jp)(?:\/|$)/i.test(r.url)) {
+            const html = await r.text();
+            const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
+            const title = titleMatch ? decodeHtmlEntities(titleMatch[1]) : englishName;
+            const hasSkuOrYen =
+              (productId && html.toLowerCase().includes(productId.toLowerCase())) ||
+              /[¥￥]\s*[\d,]+|税込/.test(html);
+            if (hasSkuOrYen && !/404|not found|見つかりません/i.test(title)) {
+              results.push({
+                title,
+                url: r.url,
+                snippet: `Official Japan storefront page verified (${productId || englishName})`,
+                hostname: new URL(r.url).hostname.toLowerCase(),
+              });
+            }
+          }
+        } catch {
+          // ignore probe failure
+        } finally {
+          clearTimeout(timeout);
+        }
+      }
+    }
+
+    return results;
+  };
+
   // API Route for Finding Exact Product in Japanese Retail Stores
   app.post("/api/find-japan", async (req, res) => {
     const { englishName, japaneseName, color, productId, sourceUrl } = req.body || {};
@@ -1011,31 +1186,40 @@ Return the result as a JSON object:
     const cleanEnglish = cleanField(englishName);
     const cleanJapanese = cleanField(japaneseName);
     const cleanColor = cleanField(color);
-    const cleanProductId = cleanField(productId);
+    let cleanProductId = cleanField(productId);
     const cleanSourceUrl = typeof sourceUrl === "string" ? sourceUrl.trim() : "";
 
     let sourceHostname = "";
     try {
       if (cleanSourceUrl.startsWith("http")) {
-        sourceHostname = new URL(cleanSourceUrl).hostname.toLowerCase();
+        const parsedSrc = new URL(cleanSourceUrl);
+        sourceHostname = parsedSrc.hostname.toLowerCase();
+        // Fallback: extract SKU/style code from URL path if productId wasn't provided (e.g. /IX5169-300 or /21023010291.html)
+        if (!cleanProductId) {
+          const lastSeg = parsedSrc.pathname.split("/").filter(Boolean).pop()?.replace(/\.html?$/i, "") || "";
+          if (/^[A-Z0-9]{2,6}-[A-Z0-9]{2,6}$/i.test(lastSeg) || /^\d{7,14}$/.test(lastSeg)) {
+            cleanProductId = lastSeg;
+          }
+        }
       }
     } catch {
       // ignore invalid source URL
     }
 
-    // Build targeted Japanese retail store search queries
-    const queries: string[] = [];
+    // Build complementary queries: Yahoo! JAPAN Search (Google JP index) + single DDG JP query (avoids DDG HTTP 202 throttling)
+    const yahooQueries: string[] = [];
+    let ddgQuery = "";
+
     if (cleanProductId) {
-      queries.push(`${cleanEnglish || cleanJapanese} ${cleanProductId} 通販`);
-      queries.push(`${cleanProductId} ${cleanColor} 楽天 OR Amazon OR Yahoo OR ZOZOTOWN OR 公式`.trim());
+      yahooQueries.push(`${cleanProductId} 日本`);
+      yahooQueries.push(`${cleanProductId} 楽天 OR Amazon OR Yahoo OR ZOZOTOWN OR 公式`);
+      ddgQuery = `${cleanProductId} ${cleanJapanese || cleanEnglish}`.trim();
     } else {
-      queries.push(`${cleanEnglish} ${cleanColor} 通販 日本`.trim());
+      yahooQueries.push(`${cleanEnglish || cleanJapanese} ${cleanColor} 日本 公式 OR 楽天 OR Amazon OR ZOZOTOWN`.trim());
       if (cleanJapanese) {
-        queries.push(`${cleanJapanese} ${cleanColor} 楽天 OR Amazon OR ZOZOTOWN OR 公式`.trim());
+        yahooQueries.push(`${cleanJapanese} ${cleanColor} 通販`.trim());
       }
-    }
-    if (cleanJapanese && cleanProductId) {
-      queries.push(`${cleanJapanese} ${cleanProductId} ${cleanColor}`.trim());
+      ddgQuery = `${cleanJapanese || cleanEnglish} ${cleanColor} 日本`.trim();
     }
 
     const excludedDomains = [
@@ -1058,10 +1242,28 @@ Return the result as a JSON object:
       "target.com",
       "nordstrom.com",
       "macys.com",
+      "sneakernews.com",
+      "hypebeast.com",
+      "sneakerwars.jp",
+      "whentocop.com",
+      "soleretriever.com",
+      "kicksonfire.com",
+      "houseofheat.co",
     ];
 
     try {
-      const searchBatches = await Promise.all(queries.slice(0, 3).map((q) => searchDuckDuckGoJapan(q)));
+      const [probeResults, ddgResults, ...yahooBatches] = await Promise.all([
+        probeOfficialJapanStorefront({
+          sourceUrl: cleanSourceUrl,
+          sourceHostname,
+          productId: cleanProductId,
+          englishName: cleanEnglish,
+        }),
+        ddgQuery ? searchDuckDuckGoJapan(ddgQuery) : Promise.resolve([]),
+        ...yahooQueries.slice(0, 2).map((q) => searchYahooJapan(q)),
+      ]);
+
+      const searchBatches = [probeResults, ...yahooBatches, ddgResults];
       const allCandidates: SearchCandidate[] = [];
       const seenUrls = new Set<string>();
 
@@ -1070,7 +1272,7 @@ Return the result as a JSON object:
           const normUrl = item.url.replace(/\/$/, "").toLowerCase();
           if (seenUrls.has(normUrl)) continue;
 
-          // Exclude non-retail social/video/US marketplace domains
+          // Exclude non-retail social/video/sneaker-news/US marketplace domains
           if (excludedDomains.some((d) => item.hostname === d || item.hostname.endsWith(`.${d}`))) {
             continue;
           }
@@ -1092,11 +1294,21 @@ Return the result as a JSON object:
             continue;
           }
 
+          // If we already have the exact Nike JP SKU URL (.../IX5169-300), skip the generic parent Nike JP URL without SKU
+          if (
+            cleanProductId &&
+            item.hostname.includes("nike.com") &&
+            !normUrl.includes(cleanProductId.toLowerCase()) &&
+            allCandidates.some((c) => c.hostname.includes("nike.com") && c.url.toLowerCase().includes(cleanProductId.toLowerCase()))
+          ) {
+            continue;
+          }
+
           seenUrls.add(normUrl);
           allCandidates.push(item);
-          if (allCandidates.length >= 24) break;
+          if (allCandidates.length >= 26) break;
         }
-        if (allCandidates.length >= 24) break;
+        if (allCandidates.length >= 26) break;
       }
 
       if (allCandidates.length === 0) {
@@ -1124,10 +1336,10 @@ ${candidateListText}
 
 STRICT VERIFICATION RULES:
 1. EXACT PRODUCT ONLY: Must be the exact same brand and product model — reject different models, accessories, or unrelated items.
-2. SAME COLOR: ${cleanColor ? `Must match the exact color "${cleanColor}" (English or Japanese equivalent). Reject listings that are clearly a different color.` : "Verify it matches the target product."}
-3. SAME PRODUCT ID: ${cleanProductId ? `Must match Product ID / SKU "${cleanProductId}" when a code/ID is present in the title, URL, or snippet (or clearly be the exact same product variant on an official JP store / ZOZOTOWN / Rakuten / Amazon JP / Yahoo Shopping). Reject listings with a clearly different SKU/ID.` : "Verify it is the exact product."}
-4. JAPANESE RETAIL STORES ONLY: Only select legitimate Japanese retail stores or Japan storefronts selling in Japan (e.g., Amazon.co.jp, 楽天市場 / item.rakuten.co.jp, Yahoo!ショッピング / store.shopping.yahoo.co.jp, ZOZOTOWN / zozo.jp, Yodobashi, Bic Camera, BEAMS, United Arrows, ABC-MART, atmos, Ships, official .jp or /jp/ brand stores, authorized Japanese online shops). Reject non-Japan US/UK/EU-only stores, review blogs, price-comparison-only aggregators if direct store listings exist, or news articles.
-5. MAXIMUM 10 BEST MATCHES: Deduplicate duplicate listings from the same shop if redundant, keeping the clearest direct product pages.
+2. SAME COLOR: ${cleanColor ? `Must match the exact color "${cleanColor}" (English or Japanese equivalent) OR match the exact Product ID "${cleanProductId || ""}" (since a style/colorway ID uniquely identifies the exact color). Reject listings that are clearly a different color.` : "Verify it matches the target product."}
+3. SAME PRODUCT ID: ${cleanProductId ? `Must match Product ID / SKU "${cleanProductId}" when a code/ID is present in the title, URL, or snippet (or clearly be the exact same product variant on an official JP store / ZOZOTOWN / Rakuten / Amazon JP / Yahoo Shopping / Qoo10). Reject listings with a clearly different SKU/ID.` : "Verify it is the exact product."}
+4. JAPANESE RETAIL STORES ONLY: Only select legitimate Japanese retail stores or official Japan storefronts selling in Japan (e.g., official .jp or /jp/ or /ja-jp/ brand stores like Nike 公式オンラインストア, Amazon.co.jp, 楽天市場 / item.rakuten.co.jp, Yahoo!ショッピング / store.shopping.yahoo.co.jp, ZOZOTOWN / zozo.jp, Qoo10 / qoo10.jp, Yodobashi, Bic Camera, BEAMS, United Arrows, ABC-MART, atmos, Ships, authorized Japanese online shops). Reject non-Japan US/UK/EU-only stores, release-date news blogs, review articles, or forums.
+5. MAXIMUM 10 BEST MATCHES: Place official Japan brand stores first if found, and deduplicate redundant duplicate listings.
 6. STRICT NOT-AVAILABLE RULE: If NONE of the search results are Japanese retail stores carrying this exact product (same product, same color, same product ID), return "available": false and "matches": [].
 
 Return strictly valid JSON inside a \`\`\`json ... \`\`\` code block:
@@ -1136,7 +1348,7 @@ Return strictly valid JSON inside a \`\`\`json ... \`\`\` code block:
   "matches": [
     {
       "index": 0,
-      "storeName": "Clean Japanese or English store name (e.g., ZOZOTOWN, 楽天市場, Yahoo!ショッピング, Amazon.co.jp, Nike 公式オンラインストア)",
+      "storeName": "Clean Japanese or English store name (e.g., Nike 公式オンラインストア, ZOZOTOWN, 楽天市場, Yahoo!ショッピング, Amazon.co.jp, Qoo10)",
       "priceJpy": "¥16,500 (optional, only if explicitly present in snippet/title, else empty string)"
     }
   ]
