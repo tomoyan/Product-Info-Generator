@@ -44,6 +44,7 @@ interface ProductInfo {
 interface JapanStoreItem {
   storeName: string;
   url: string;
+  storeType?: "official" | "retail";
   priceJpy?: string;
 }
 
@@ -1130,10 +1131,10 @@ export default function App() {
                     <div className="flex-1 flex flex-col items-center justify-center py-10 text-center">
                       <Loader2 className="animate-spin text-blue-500 mb-3" size={28} />
                       <p className={`text-sm font-semibold ${theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>
-                        Searching Japanese retail stores...
+                        Searching official Japan store &amp; specialty retailers...
                       </p>
                       <p className={`text-xs mt-1 ${theme === 'dark' ? 'text-white/40' : 'text-slate-500'}`}>
-                        Checking exact product, same color, and same product ID availability in Japan
+                        Checking official Japan website first, then physical category stores for the exact product, color, and ID
                       </p>
                     </div>
                   )}
@@ -1165,7 +1166,7 @@ export default function App() {
                         This product is not available in Japan.
                       </p>
                       <p className={`text-xs mt-1.5 max-w-md ${theme === 'dark' ? 'text-white/45' : 'text-slate-500'}`}>
-                        No Japanese retail stores were found carrying this exact product with the same color and product ID.
+                        Not found at the official Japan brand store or physical Japanese specialty stores with the same color and product ID.
                       </p>
                     </div>
                   )}
@@ -1182,10 +1183,18 @@ export default function App() {
                             }`}
                           >
                             <div className="min-w-0 flex-1 space-y-1">
-                              <div className="flex items-center gap-2.5 flex-wrap">
+                              <div className="flex items-center gap-2 flex-wrap">
                                 <span className={`text-sm font-bold ${theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>
                                   {store.storeName}
                                 </span>
+                                {store.storeType === "official" && (
+                                  <>
+                                    <span aria-hidden="true" className={theme === 'dark' ? 'text-white/25' : 'text-slate-300'}>·</span>
+                                    <span className={`text-xs font-semibold ${theme === 'dark' ? 'text-emerald-400' : 'text-emerald-600'}`}>
+                                      Official Store
+                                    </span>
+                                  </>
+                                )}
                                 {store.priceJpy && (
                                   <>
                                     <span aria-hidden="true" className={theme === 'dark' ? 'text-white/25' : 'text-slate-300'}>·</span>

@@ -1168,7 +1168,71 @@ Return the result as a JSON object:
     return results;
   };
 
-  // API Route for Finding Exact Product in Japanese Retail Stores
+  // Official Japan brand storefront mapping (Priority #1)
+  const OFFICIAL_JP_BRAND_DOMAINS: Array<{ match: RegExp; jpDomain: string; brandLabel: string }> = [
+    { match: /\bnike\b|nike\.com/i, jpDomain: "nike.com/jp", brandLabel: "Nike Japan 公式" },
+    { match: /\byeti\b|yeti\.com/i, jpDomain: "yeti.co.jp", brandLabel: "YETI Japan 公式" },
+    { match: /\badidas\b|adidas\.com/i, jpDomain: "adidas.jp", brandLabel: "adidas Japan 公式" },
+    { match: /\bnew\s*balance\b|newbalance\.com/i, jpDomain: "shop.newbalance.jp", brandLabel: "New Balance 公式" },
+    { match: /\bpatagonia\b|patagonia\.com/i, jpDomain: "patagonia.jp", brandLabel: "Patagonia Japan 公式" },
+    { match: /\bthe\s*north\s*face\b|thenorthface\.com/i, jpDomain: "goldwin.co.jp", brandLabel: "THE NORTH FACE 公式 (GOLDWIN)" },
+    { match: /\barc'?teryx\b|arcteryx\.com/i, jpDomain: "arcteryx.jp", brandLabel: "Arc'teryx Japan 公式" },
+    { match: /\bconverse\b|converse\.com/i, jpDomain: "converse.co.jp", brandLabel: "CONVERSE 公式" },
+    { match: /\bvans\b|vans\.com/i, jpDomain: "vans.co.jp", brandLabel: "VANS Japan 公式" },
+    { match: /\bsalomon\b|salomon\.com/i, jpDomain: "salomon.jp", brandLabel: "Salomon Japan 公式" },
+    { match: /\basics\b|asics\.com/i, jpDomain: "asics.com/jp", brandLabel: "ASICS Japan 公式" },
+    { match: /\bhoka\b|hoka\.com/i, jpDomain: "hoka.com/jp", brandLabel: "HOKA Japan 公式" },
+    { match: /\bon\s+running\b|on\.com/i, jpDomain: "on.com/ja-jp", brandLabel: "On Japan 公式" },
+    { match: /\bpuma\b|puma\.com/i, jpDomain: "jp.puma.com", brandLabel: "PUMA Japan 公式" },
+    { match: /\bcolumbia\b|columbia\.com/i, jpDomain: "columbiasports.co.jp", brandLabel: "Columbia Japan 公式" },
+    { match: /\bkeen\b|keenfootwear\.com/i, jpDomain: "keenfootwear.jp", brandLabel: "KEEN Japan 公式" },
+    { match: /\bstussy\b|stussy\.com/i, jpDomain: "jp.stussy.com", brandLabel: "Stüssy Japan 公式" },
+    { match: /\bcarhartt\b|carhartt/i, jpDomain: "carhartt-wip.jp", brandLabel: "Carhartt WIP Japan 公式" },
+    { match: /\btimberland\b|timberland\.com/i, jpDomain: "timberland.co.jp", brandLabel: "Timberland Japan 公式" },
+    { match: /\bdr\.?\s*martens\b|drmartens\.com/i, jpDomain: "jp.drmartens.com", brandLabel: "Dr. Martens Japan 公式" },
+    { match: /\bugg\b|ugg\.com/i, jpDomain: "ugg.com/jp", brandLabel: "UGG Japan 公式" },
+    { match: /\bbirkenstock\b|birkenstock\.com/i, jpDomain: "birkenstock.com/jp", brandLabel: "Birkenstock Japan 公式" },
+    { match: /\bralph\s*lauren\b|ralphlauren\.com/i, jpDomain: "ralphlauren.co.jp", brandLabel: "Ralph Lauren Japan 公式" },
+    { match: /\bcoach\b|coach\.com/i, jpDomain: "japan.coach.com", brandLabel: "Coach Japan 公式" },
+    { match: /\blevi'?s?\b|levi\.com/i, jpDomain: "levi.jp", brandLabel: "Levi's Japan 公式" },
+    { match: /\blululemon\b|lululemon\.com/i, jpDomain: "lululemon.co.jp", brandLabel: "lululemon Japan 公式" },
+    { match: /\boakley\b|oakley\.com/i, jpDomain: "oakley.com/ja-jp", brandLabel: "Oakley Japan 公式" },
+    { match: /\bray-?ban\b|ray-ban\.com/i, jpDomain: "ray-ban.com/japan", brandLabel: "Ray-Ban Japan 公式" },
+    { match: /\bunder\s*armour\b|underarmour\.com/i, jpDomain: "underarmour.co.jp", brandLabel: "Under Armour Japan 公式" },
+    { match: /\bcrocs\b|crocs\.com/i, jpDomain: "crocs.co.jp", brandLabel: "Crocs Japan 公式" },
+    { match: /\bhydro\s*flask\b|hydroflask\.com/i, jpDomain: "hydroflask.co.jp", brandLabel: "Hydro Flask Japan 公式" },
+    { match: /\bstanley\b|stanley1913\.com/i, jpDomain: "jp.stanley1913.com", brandLabel: "STANLEY Japan 公式" },
+    { match: /\bmystery\s*ranch\b|mysteryranch\.com/i, jpDomain: "mysteryranch.jp", brandLabel: "MYSTERY RANCH Japan 公式" },
+    { match: /\bgregory\b|gregory\.com/i, jpDomain: "gregory.jp", brandLabel: "Gregory Japan 公式" },
+    { match: /\bchums\b|chums\.com/i, jpDomain: "chums.jp", brandLabel: "CHUMS Japan 公式" },
+    { match: /\bsupreme\b|supreme\.com/i, jpDomain: "jp.supreme.com", brandLabel: "Supreme Japan 公式" },
+    { match: /\bkith\b|kith\.com/i, jpDomain: "kithtokyo.com", brandLabel: "Kith Tokyo 公式" },
+    { match: /\bsnow\s*peak\b|snowpeak\.com/i, jpDomain: "snowpeak.co.jp", brandLabel: "Snow Peak 公式" },
+    { match: /\bnew\s*era\b|neweracap\.com/i, jpDomain: "neweracap.jp", brandLabel: "New Era Japan 公式" },
+  ];
+
+  type ProductCategory = "sneakers" | "outdoor" | "fashion";
+
+  const detectProductCategory = (englishName: string, japaneseName: string, sourceUrl: string): ProductCategory => {
+    const combined = `${englishName} ${japaneseName} ${sourceUrl}`.toLowerCase();
+    if (
+      /\b(?:shoe|shoes|sneaker|sneakers|dunk|air\s*force|air\s*max|jordan|runner|running|boot|boots|sandal|sandals|slide|slides|clog|loafer|footwear|trainer|trainers|sb\s+dunk|samba|gazelle|gel-kayano|990|574|2002r)\b|スニーカー|シューズ|ブーツ|サンダル|ランニング/.test(
+        combined
+      )
+    ) {
+      return "sneakers";
+    }
+    if (
+      /\b(?:yeti|cooler|tumbler|rambler|tundra|hopper|flask|bottle|jug|mug|camp|camping|tent|sleeping\s*bag|backpack|rucksack|hiking|trail|trekking|outdoor|fleece|parka|shell\s*jacket|down\s*jacket|patagonia|north\s*face|arc'?teryx|columbia|snow\s*peak|montbell|helinox|mystery\s*ranch|gregory|chums|stanley|hydro\s*flask|keen)\b|クーラー|タンブラー|ボトル|アウトドア|キャンプ|バックパック|フリース|登山/.test(
+        combined
+      )
+    ) {
+      return "outdoor";
+    }
+    return "fashion";
+  };
+
+  // API Route for Finding Exact Product in Official Japan Brand Store & Physical Japanese Specialty Stores
   app.post("/api/find-japan", async (req, res) => {
     const { englishName, japaneseName, color, productId, sourceUrl } = req.body || {};
 
@@ -1206,23 +1270,93 @@ Return the result as a JSON object:
       // ignore invalid source URL
     }
 
-    // Build complementary queries: Yahoo! JAPAN Search (Google JP index) + single DDG JP query (avoids DDG HTTP 202 throttling)
+    const category = detectProductCategory(cleanEnglish, cleanJapanese, cleanSourceUrl);
+    const brandIdentityText = `${cleanEnglish} ${sourceHostname}`;
+    const officialBrand = OFFICIAL_JP_BRAND_DOMAINS.find((b) => b.match.test(brandIdentityText));
+
+    // Decide whether productId is a universal style code (e.g. IX5169-300) vs numeric US-internal SKU (e.g. 21023010291)
+    const isAlphanumericStyleCode = Boolean(cleanProductId && /[a-z]/i.test(cleanProductId) && /\d/.test(cleanProductId));
+    const primaryQueryTerm = isAlphanumericStyleCode
+      ? cleanProductId
+      : [cleanEnglish || cleanJapanese, cleanProductId].filter(Boolean).join(" ");
+
+    // Build focused queries: Priority #1 = Official Japan Brand Store, Priority #2 = Physical Category Specialty Stores in Japan
     const yahooQueries: string[] = [];
     let ddgQuery = "";
 
-    if (cleanProductId) {
-      yahooQueries.push(`${cleanProductId} 日本`);
-      yahooQueries.push(`${cleanProductId} 楽天 OR Amazon OR Yahoo OR ZOZOTOWN OR 公式`);
-      ddgQuery = `${cleanProductId} ${cleanJapanese || cleanEnglish}`.trim();
-    } else {
-      yahooQueries.push(`${cleanEnglish || cleanJapanese} ${cleanColor} 日本 公式 OR 楽天 OR Amazon OR ZOZOTOWN`.trim());
-      if (cleanJapanese) {
-        yahooQueries.push(`${cleanJapanese} ${cleanColor} 通販`.trim());
+    // Query 1: Official Japan Brand Website (HIGHEST PRIORITY)
+    if (officialBrand) {
+      const officialTerm = isAlphanumericStyleCode ? cleanProductId : `${cleanEnglish || cleanJapanese}`;
+      yahooQueries.push(`${officialTerm} site:${officialBrand.jpDomain}`);
+      // Also run a name+SKU official query in case the Japan site uses a slightly different slug
+      if (!isAlphanumericStyleCode && cleanProductId) {
+        ddgQuery = `${cleanEnglish} ${cleanColor} site:${officialBrand.jpDomain}`.trim();
+      } else {
+        ddgQuery = `${officialTerm} site:${officialBrand.jpDomain}`.trim();
       }
-      ddgQuery = `${cleanJapanese || cleanEnglish} ${cleanColor} 日本`.trim();
+    } else {
+      yahooQueries.push(
+        `${primaryQueryTerm} ${cleanColor} 公式 日本 -site:rakuten.co.jp -site:amazon.co.jp -site:yahoo.co.jp -site:zozo.jp -site:qoo10.jp`.trim()
+      );
+      ddgQuery = `${primaryQueryTerm} 公式 日本`.trim();
     }
 
+    // Query 2: Category-specific Physical Brick-and-Mortar Japanese Specialty Stores
+    const categoryStoreFilter: Record<ProductCategory, string> = {
+      sneakers:
+        "site:abc-mart.net OR site:atmos-tokyo.com OR site:billys-tokyo.net OR site:mita-sneakers.co.jp OR site:undefeated.jp OR site:yamaotoko.jp OR site:alpen-group.jp OR site:supersports.com OR site:uptown-deluxe.com OR site:murasaki.jp",
+      outdoor:
+        "site:aandfstore.com OR site:alpen-group.jp OR site:wild1.co.jp OR site:kojitusanso.jp OR site:ishii-sports.com OR site:supersports.com OR site:oshmans-online.jp OR site:sotosotodays.com OR site:orange-shop.jp OR site:sundaymountain.jp",
+      fashion:
+        "site:beams.co.jp OR site:united-arrows.co.jp OR site:daytona-park.com OR site:baycrews.jp OR site:shipsltd.co.jp OR site:urban-research.jp OR site:murasaki.jp OR site:oshmans-online.jp OR site:mistore.jp OR site:loftman.co.jp",
+    };
+
+    const specialtyTerm = isAlphanumericStyleCode
+      ? cleanProductId
+      : `${cleanEnglish || cleanJapanese} ${cleanColor}`.trim();
+    yahooQueries.push(`${specialtyTerm} (${categoryStoreFilter[category]})`);
+
+    // Query 3: Broader physical Japanese specialty store discovery (explicitly excluding online-only marketplaces)
+    yahooQueries.push(
+      `${isAlphanumericStyleCode ? cleanProductId : cleanEnglish || cleanJapanese} 日本 正規取扱店 OR 店舗 OR 公式 -site:rakuten.co.jp -site:amazon.co.jp -site:yahoo.co.jp -site:qoo10.jp -site:zozo.jp -site:buyma.com -site:mercari.com`
+    );
+
+    // Strictly exclude online-only marketplaces, resale platforms, aggregators, social media, and news blogs
     const excludedDomains = [
+      // Online-only marketplaces & malls (user explicitly requested not to return these)
+      "rakuten.co.jp",
+      "shopping.yahoo.co.jp",
+      "store.shopping.yahoo.co.jp",
+      "paypaymall.yahoo.co.jp",
+      "auctions.yahoo.co.jp",
+      "amazon.co.jp",
+      "amazon.com",
+      "qoo10.jp",
+      "zozo.jp",
+      "buyma.com",
+      "mercari.com",
+      "fril.jp",
+      "wowma.jp",
+      "kakaku.com",
+      "monotaro.com",
+      "lohaco.yahoo.co.jp",
+      // Resale & international-only marketplaces
+      "snkrdunk.com",
+      "stockx.com",
+      "goat.com",
+      "flightclub.com",
+      "stadiumgoods.com",
+      "farfetch.com",
+      "ssense.com",
+      "ebay.com",
+      "poshmark.com",
+      "depop.com",
+      "grailed.com",
+      "walmart.com",
+      "target.com",
+      "nordstrom.com",
+      "macys.com",
+      // Social media, video, forums, sneaker/release blogs
       "youtube.com",
       "youtu.be",
       "pinterest.com",
@@ -1234,14 +1368,6 @@ Return the result as a JSON object:
       "x.com",
       "wikipedia.org",
       "reddit.com",
-      "ebay.com",
-      "poshmark.com",
-      "depop.com",
-      "grailed.com",
-      "walmart.com",
-      "target.com",
-      "nordstrom.com",
-      "macys.com",
       "sneakernews.com",
       "hypebeast.com",
       "sneakerwars.jp",
@@ -1249,6 +1375,11 @@ Return the result as a JSON object:
       "soleretriever.com",
       "kicksonfire.com",
       "houseofheat.co",
+      "grailify.com",
+      "captaincreps.com",
+      "fullress.com",
+      "uptodate.tokyo",
+      "resellzonecesena.com",
     ];
 
     try {
@@ -1260,7 +1391,7 @@ Return the result as a JSON object:
           englishName: cleanEnglish,
         }),
         ddgQuery ? searchDuckDuckGoJapan(ddgQuery) : Promise.resolve([]),
-        ...yahooQueries.slice(0, 2).map((q) => searchYahooJapan(q)),
+        ...yahooQueries.slice(0, 3).map((q) => searchYahooJapan(q)),
       ]);
 
       const searchBatches = [probeResults, ...yahooBatches, ddgResults];
@@ -1272,7 +1403,7 @@ Return the result as a JSON object:
           const normUrl = item.url.replace(/\/$/, "").toLowerCase();
           if (seenUrls.has(normUrl)) continue;
 
-          // Exclude non-retail social/video/sneaker-news/US marketplace domains
+          // Exclude online-only marketplaces, social media, blogs, and US-only stores
           if (excludedDomains.some((d) => item.hostname === d || item.hostname.endsWith(`.${d}`))) {
             continue;
           }
@@ -1293,13 +1424,22 @@ Return the result as a JSON object:
           ) {
             continue;
           }
+          // Exclude UK/EU/AU/US regional subdomains of global brands (e.g. uk.yeti.com, eu.yeti.com, au.yeti.com)
+          if (/^(?:uk|eu|au|ca|us|nz)\./i.test(item.hostname)) {
+            continue;
+          }
 
-          // If we already have the exact Nike JP SKU URL (.../IX5169-300), skip the generic parent Nike JP URL without SKU
+          // Skip generic Nike JP parent URL without SKU or /jp/en/ duplicate if we already have the exact /jp/t/.../SKU URL
           if (
             cleanProductId &&
             item.hostname.includes("nike.com") &&
-            !normUrl.includes(cleanProductId.toLowerCase()) &&
-            allCandidates.some((c) => c.hostname.includes("nike.com") && c.url.toLowerCase().includes(cleanProductId.toLowerCase()))
+            (!normUrl.includes(cleanProductId.toLowerCase()) || normUrl.includes("/jp/en/")) &&
+            allCandidates.some(
+              (c) =>
+                c.hostname.includes("nike.com") &&
+                c.url.toLowerCase().includes(cleanProductId.toLowerCase()) &&
+                !c.url.toLowerCase().includes("/jp/en/")
+            )
           ) {
             continue;
           }
@@ -1322,25 +1462,33 @@ Return the result as a JSON object:
         )
         .join("\n\n");
 
-      const verificationPrompt = `You are a strict Japanese retail product verification specialist.
-Review the LIVE search results below and identify ONLY the results that are Japanese retail store product pages selling the EXACT target product.
+      const categoryLabel =
+        category === "sneakers"
+          ? "Sneaker / Footwear Specialty Stores (e.g., ABC-MART, atmos, BILLY'S ENT, mita sneakers, UNDEFEATED, YAMAOTOKO FOOTGEAR, Alpen, Super Sports Xebio, Murasaki Sports)"
+          : category === "outdoor"
+            ? "Outdoor / Camping Specialty Stores (e.g., A&F Country / aandfstore.com, Alpen Outdoors, WILD-1, 好日山荘, 石井スポーツ, L-Breath / Xebio, OSHMAN'S, sotosotodays, Orange, Sunday Mountain, BEAMS, FREAK'S STORE)"
+            : "Physical Japanese Select Shops & Department Stores (e.g., BEAMS, United Arrows, FREAK'S STORE, SHIPS, Journal Standard / BAYCREW'S, URBAN RESEARCH, OSHMAN'S, Murasaki Sports, Isetan Mitsukoshi, LOFT, Hands)";
+
+      const verificationPrompt = `You are a strict Japanese retail sourcing specialist helping a shopper find where to buy a specific product at **official brand stores in Japan** or **physical brick-and-mortar Japanese specialty stores they can actually visit in Japan**.
 
 TARGET PRODUCT:
 - Product Name (English): ${cleanEnglish || "N/A"}
 - Product Name (Japanese): ${cleanJapanese || "N/A"}
 - Color: ${cleanColor || "Not specified"}
 - Product ID / SKU / Style Code: ${cleanProductId || "Not specified"}
+- Expected Official Japan Brand Site: ${officialBrand ? `${officialBrand.brandLabel} (${officialBrand.jpDomain})` : "Official Japanese brand website if present"}
+- Product Category Specialty Stores: ${categoryLabel}
 
 LIVE SEARCH RESULTS:
 ${candidateListText}
 
-STRICT VERIFICATION RULES:
-1. EXACT PRODUCT ONLY: Must be the exact same brand and product model — reject different models, accessories, or unrelated items.
-2. SAME COLOR: ${cleanColor ? `Must match the exact color "${cleanColor}" (English or Japanese equivalent) OR match the exact Product ID "${cleanProductId || ""}" (since a style/colorway ID uniquely identifies the exact color). Reject listings that are clearly a different color.` : "Verify it matches the target product."}
-3. SAME PRODUCT ID: ${cleanProductId ? `Must match Product ID / SKU "${cleanProductId}" when a code/ID is present in the title, URL, or snippet (or clearly be the exact same product variant on an official JP store / ZOZOTOWN / Rakuten / Amazon JP / Yahoo Shopping / Qoo10). Reject listings with a clearly different SKU/ID.` : "Verify it is the exact product."}
-4. JAPANESE RETAIL STORES ONLY: Only select legitimate Japanese retail stores or official Japan storefronts selling in Japan (e.g., official .jp or /jp/ or /ja-jp/ brand stores like Nike 公式オンラインストア, Amazon.co.jp, 楽天市場 / item.rakuten.co.jp, Yahoo!ショッピング / store.shopping.yahoo.co.jp, ZOZOTOWN / zozo.jp, Qoo10 / qoo10.jp, Yodobashi, Bic Camera, BEAMS, United Arrows, ABC-MART, atmos, Ships, authorized Japanese online shops). Reject non-Japan US/UK/EU-only stores, release-date news blogs, review articles, or forums.
-5. MAXIMUM 10 BEST MATCHES: Place official Japan brand stores first if found, and deduplicate redundant duplicate listings.
-6. STRICT NOT-AVAILABLE RULE: If NONE of the search results are Japanese retail stores carrying this exact product (same product, same color, same product ID), return "available": false and "matches": [].
+STRICT VERIFICATION & PRIORITY RULES:
+1. PRIORITY #1 — OFFICIAL JAPAN BRAND STORE: Always prioritize the brand's official Japanese website (e.g. nike.com/jp, yeti.co.jp, adidas.jp, shop.newbalance.jp, patagonia.jp, goldwin.co.jp, arcteryx.jp, etc.) or official Japan distributor (e.g. A&F Country for YETI) first, with "storeType": "official".
+2. PRIORITY #2 — PHYSICAL BRICK-AND-MORTAR SPECIALTY STORES IN JAPAN: Next, include physical Japanese retail stores matching the product category that a customer can actually visit in Japan (${categoryLabel}), with "storeType": "retail".
+3. STRICTLY EXCLUDE ONLINE-ONLY MARKETPLACES & NON-STORES: NEVER select Amazon, Rakuten, Yahoo!ショッピング, Qoo10, ZOZOTOWN, BUYMA, Mercari, SNKRDUNK, StockX, GOAT, overseas US/UK/EU/AU stores, generic search-results pages, brand category index pages without the specific product, buying guides, news articles, or blogs.
+4. EXACT PRODUCT MATCH: Must be the exact same brand and product model (reject different models or accessories).
+5. SAME COLOR & PRODUCT ID: ${cleanColor ? `Must match color "${cleanColor}" (English or Japanese equivalent) OR match exact style/colorway ID "${cleanProductId || ""}". Reject clearly different colors.` : "Verify exact model."} ${cleanProductId ? `If a SKU/style code appears on the listing, it must match "${cleanProductId}" (reject clearly different style codes like CW2288-001 when searching for CW2288-111).` : ""}
+6. STRICT NOT-AVAILABLE RULE: If NONE of the search results are an official Japan brand product page or a physical Japanese specialty store carrying this exact product, return "available": false and "matches": [].
 
 Return strictly valid JSON inside a \`\`\`json ... \`\`\` code block:
 {
@@ -1348,8 +1496,9 @@ Return strictly valid JSON inside a \`\`\`json ... \`\`\` code block:
   "matches": [
     {
       "index": 0,
-      "storeName": "Clean Japanese or English store name (e.g., Nike 公式オンラインストア, ZOZOTOWN, 楽天市場, Yahoo!ショッピング, Amazon.co.jp, Qoo10)",
-      "priceJpy": "¥16,500 (optional, only if explicitly present in snippet/title, else empty string)"
+      "storeName": "Clean store name (e.g., Nike 公式オンラインストア, YETI Japan 公式, atmos, BILLY'S ENT, ABC-MART GRAND STAGE, YAMAOTOKO FOOTGEAR, A&F Country, WILD-1)",
+      "storeType": "official",
+      "priceJpy": "¥20,350 (optional, only if explicitly present in snippet/title, else empty string)"
     }
   ]
 }`;
@@ -1365,7 +1514,12 @@ Return strictly valid JSON inside a \`\`\`json ... \`\`\` code block:
 
       const parsed = extractJson(text);
       const rawMatches: any[] = Array.isArray(parsed?.matches) ? parsed.matches : [];
-      const verifiedStores: Array<{ storeName: string; url: string; priceJpy?: string }> = [];
+      const verifiedStores: Array<{
+        storeName: string;
+        url: string;
+        storeType: "official" | "retail";
+        priceJpy?: string;
+      }> = [];
       const seenIndices = new Set<number>();
 
       for (const m of rawMatches) {
@@ -1379,13 +1533,23 @@ Return strictly valid JSON inside a \`\`\`json ... \`\`\` code block:
             ? m.storeName.trim()
             : candidate.hostname.replace(/^www\./, "");
         const priceJpy = typeof m?.priceJpy === "string" ? m.priceJpy.trim() : "";
+        const isOfficial =
+          m?.storeType === "official" ||
+          (officialBrand && candidate.url.toLowerCase().includes(officialBrand.jpDomain.toLowerCase()));
 
         verifiedStores.push({
           storeName,
           url: candidate.url,
+          storeType: isOfficial ? "official" : "retail",
           ...(priceJpy ? { priceJpy } : {}),
         });
       }
+
+      // Always sort Official Japan brand stores first, then physical specialty retail stores
+      verifiedStores.sort((a, b) => {
+        if (a.storeType === b.storeType) return 0;
+        return a.storeType === "official" ? -1 : 1;
+      });
 
       const available = Boolean(parsed?.available) && verifiedStores.length > 0;
       return res.json({
